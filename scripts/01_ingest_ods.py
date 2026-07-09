@@ -47,19 +47,26 @@ MONTH_MAP = {
 
 
 def split_entries(content: str) -> list:
-    """按分隔线拆分多篇日记"""
-    separator_pattern = r'_{10,}|={10,}|\*{10,}'
+    """按分隔线拆分多篇日记，去除空行"""
+    separator_pattern = r'[_\-=*]{10,}'
     parts = re.split(separator_pattern, content)
     entries = []
     for part in parts:
         part = part.strip()
         if part:
-            entries.append(part)
+            lines = part.splitlines()
+            start_idx = 0
+            while start_idx < len(lines) and not lines[start_idx].strip():
+                start_idx += 1
+            if start_idx < len(lines):
+                cleaned = '\n'.join(lines[start_idx:]).strip()
+                if cleaned:
+                    entries.append(cleaned)
     return entries
 
 
 def parse_single_entry(entry_text: str, file_name: str) -> dict:
-    """解析单篇日记 - 固定位置提取"""
+    """解析单篇日记 - 固定位置提取，支持提取 weekday"""
     if not entry_text or not entry_text.strip():
         return {'success': False, 'error': '日记内容为空'}
 
@@ -67,34 +74,80 @@ def parse_single_entry(entry_text: str, file_name: str) -> dict:
     if not lines:
         return {'success': False, 'error': '无内容行'}
 
-    first_line = lines[0].strip()
+    # 找到第一个非空行
+    first_line_idx = 0
+    while first_line_idx < len(lines) and not lines[first_line_idx].strip():
+        first_line_idx += 1
+
+    if first_line_idx >= len(lines):
+        return {'success': False, 'error': '没有有效内容行'}
+
+    first_line = lines[first_line_idx].strip()
+
+    # 如果第一行是"一日回顾"标题，跳过它
+    if '一日回顾' in first_line:
+        first_line_idx += 1
+        while first_line_idx < len(lines) and not lines[first_line_idx].strip():
+            first_line_idx += 1
+
+        if first_line_idx >= len(lines):
+            return {'success': False, 'error': '一日回顾标题后无有效日期行'}
+
+        first_line = lines[first_line_idx].strip()
 
     # ============================================================
-    # 步骤1：解析第一行（日期 + 写入时间）
+    # 解析日期行：提取 date, write_time, weekday
     # ============================================================
     date = None
     write_time = None
+    weekday = None
 
-    # 中文格式: 2025年3月4日 11:19
-    chinese_pattern = r'(\d{4})年(\d{1,2})月(\d{1,2})日\s+(\d{1,2}):(\d{2})'
+    # ---------- 中文格式 ----------
+    # 匹配: 2025年3月4日 11:19 或 2025年3月4日 11:19星期四
+    chinese_pattern = r'(\d{4})年(\d{1,2})月(\d{1,2})日\s+(\d{1,2}):(\d{2})(.*)$'
     match = re.search(chinese_pattern, first_line)
     if match:
-        year, month, day, hour, minute = match.groups()
+        year, month, day, hour, minute, suffix = match.groups()
         date = f"{year}-{int(month):02d}-{int(day):02d}"
         write_time = f"{int(hour):02d}:{minute}"
+        # 提取星期（suffix 中可能包含 "星期四" 或 "Thursday"）
+        if suffix:
+            suffix = suffix.strip()
+            weekday_match = re.search(r'(星期[一二三四五六日]|周[一二三四五六日])', suffix)
+            if weekday_match:
+                weekday = weekday_match.group(1)
+            elif re.search(r'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday', suffix, re.IGNORECASE):
+                weekday = re.search(r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)', suffix, re.IGNORECASE).group(1)
+    else:
+        # 尝试只匹配日期（无时间）
+        date_match = re.search(r'(\d{4})年(\d{1,2})月(\d{1,2})日', first_line)
+        if date_match:
+            year, month, day = date_match.groups()
+            date = f"{year}-{int(month):02d}-{int(day):02d}"
+            time_match = re.search(r'(\d{1,2}):(\d{2})', first_line)
+            if time_match:
+                hour, minute = time_match.groups()
+                write_time = f"{int(hour):02d}:{minute}"
+            else:
+                write_time = "00:00"
 
-    # 英文格式: March 22, 2026 at 00:34
+    # ---------- 英文格式 ----------
     if not date:
-        english_pattern = r'([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\s+at\s+(\d{1,2}):(\d{2})'
+        # 匹配: March 22, 2026 at 00:34Thursday 或 March 22, 2026 at 00:34
+        english_pattern = r'([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\s+at\s+(\d{1,2}):(\d{2})([A-Za-z]*)$'
         match = re.search(english_pattern, first_line)
         if match:
-            month_str, day, year, hour, minute = match.groups()
+            month_str, day, year, hour, minute, suffix = match.groups()
             month = MONTH_MAP.get(month_str)
             if month:
                 date = f"{year}-{month:02d}-{int(day):02d}"
                 write_time = f"{int(hour):02d}:{minute}"
+                if suffix:
+                    suffix = suffix.strip()
+                    if suffix in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']:
+                        weekday = suffix
 
-    # 一日回顾中文: 一日回顾：2025年5月18日
+    # 如果还是没有日期，尝试从 "一日回顾" 格式提取
     if not date:
         review_chinese = r'一日回顾[：:]\s*(\d{4})年(\d{1,2})月(\d{1,2})日'
         match = re.search(review_chinese, first_line)
@@ -117,24 +170,21 @@ def parse_single_entry(entry_text: str, file_name: str) -> dict:
         return {'success': False, 'error': f'第一行无法解析日期: {first_line[:80]}...'}
 
     # ============================================================
-    # 步骤2：从第二行开始遍历，提取 emotion 和 content
+    # 正文：从日期行之后开始遍历
     # ============================================================
     emotion = None
     content_parts = []
+    is_first_item = True
 
-    # ★ 关键修复：从第二行开始，跳过日期行
-    for line in lines[2:]:
+    for line in lines[first_line_idx + 1:]:
         line = line.strip()
         if not line:
             continue
 
-        # 匹配 - xxx：值
         if not line.startswith('-'):
-            # 不符合格式的行，直接加入正文
             content_parts.append(line)
             continue
 
-        # 分离 key 和 value（第一个 ：或 :）
         if '：' in line:
             key, value = line.split('：', 1)
         elif ':' in line:
@@ -149,26 +199,20 @@ def parse_single_entry(entry_text: str, file_name: str) -> dict:
         if not value:
             continue
 
-        # ---------- 第一项：感觉 / 表达感想 ----------
-        if '感觉' in key or '表达感想' in key:
-            # 情绪：直接取 | 前面的部分
+        # 第一条 - xxx： 行（包含情绪）
+        if is_first_item:
+            is_first_item = False
             emotion = value.split('|')[0].strip()
-
-            # 正文：取 | 后面的部分
             if '|' in value:
                 rest = value.split('|', 1)[1].strip()
                 if rest:
                     content_parts.append(rest)
-
         else:
-            # ---------- 其他项：直接取全部值 ----------
             content_parts.append(value)
 
-    # 如果没提取到情绪，用默认值
     if not emotion:
         emotion = '😐 一般'
 
-    # 正文拼接
     content = '\n'.join(content_parts)
 
     if not content:
@@ -178,6 +222,7 @@ def parse_single_entry(entry_text: str, file_name: str) -> dict:
         'success': True,
         'date': date,
         'write_time': write_time,
+        'weekday': weekday,
         'emotion': emotion,
         'content': content,
         'file_name': file_name
@@ -208,7 +253,7 @@ def compute_file_md5(file_path: Path) -> str:
 # ============================================================
 def main():
     print("=" * 70)
-    print("📝 DWD层数据采集脚本（固定位置提取 - 修正版）")
+    print("📝 DWD层数据采集脚本（含 weekday 提取）")
     print(f"   输入目录: {ODS_DIR}")
     print(f"   输出目录: {DWD_DIR}")
     print("=" * 70)
@@ -269,9 +314,11 @@ def main():
                 print(f"  [{idx:3d}] ⏭️  {rel_path} (第{entry_idx+1}篇) → {parse_result['date']} {parse_result['write_time']} (正文过短)")
                 continue
 
+            # ★★★ 关键修复：包含 weekday ★★★
             records.append({
                 'date': parse_result['date'],
                 'write_time': parse_result['write_time'],
+                'weekday': parse_result['weekday'],
                 'emotion': parse_result['emotion'],
                 'content': parse_result['content'],
                 'file_name': str(rel_path)
@@ -283,7 +330,8 @@ def main():
         if file_success > 0:
             last = records[-1]
             preview = last['content'][:30] + '...' if len(last['content']) > 30 else last['content']
-            print(f"  [{idx:3d}] ✅ {rel_path} → {file_success} 篇 (最新: {last['date']} {last['write_time']} | {last['emotion']})")
+            weekday_display = last['weekday'] if last['weekday'] else 'NULL'
+            print(f"  [{idx:3d}] ✅ {rel_path} → {file_success} 篇 (最新: {last['date']} {last['write_time']} {weekday_display} | {last['emotion']})")
         else:
             print(f"  [{idx:3d}] ❌ {rel_path} → 所有 {len(entries)} 篇解析失败")
 
@@ -307,13 +355,15 @@ def main():
     df['date'] = pd.to_datetime(df['date'])
     df = df.sort_values(['date', 'write_time']).reset_index(drop=True)
 
-    df = df[['date', 'write_time', 'emotion', 'content', 'file_name']]
+    # ★★★ 关键修复：列顺序包含 weekday ★★★
+    df = df[['date', 'write_time', 'weekday', 'emotion', 'content', 'file_name']]
 
     output_path = DWD_DIR / 'diary_entries.parquet'
     df.to_parquet(output_path, index=False, engine='pyarrow')
 
     print(f"   ✅ 输出: {output_path}")
     print(f"      总记录: {len(df)}")
+    print(f"      Columns: {df.columns.tolist()}")
 
     log_df = pd.DataFrame(ingestion_log)
     log_path = METADATA_DIR / 'ingestion_log.csv'
@@ -326,6 +376,10 @@ def main():
         print(f"   📅 日期范围: {df['date'].min()} ~ {df['date'].max()}")
         print(f"   📖 总天数: {df['date'].nunique()} 天")
         print(f"   📝 总日记篇数: {len(df)}")
+        print(f"\n   📊 星期分布:")
+        weekday_counts = df['weekday'].value_counts()
+        for wd, count in weekday_counts.head(10).items():
+            print(f"      {wd}: {count} 条")
         print(f"\n   📊 情绪分布 (Top 10):")
         for emo, count in df['emotion'].value_counts().head(10).items():
             print(f"      {emo}: {count} 条")
