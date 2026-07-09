@@ -1,0 +1,38 @@
+# config.yaml
+# 日记分析项目配置文件
+
+# 项目基本信息
+project:
+  name: "diary_analysis"
+  version: "1.0.0"
+
+# 路径配置（所有路径相对于项目根目录）
+paths:
+  data_dir: "./data"
+  ods_dir: "./data/ods"
+  dwd_dir: "./data/dwd"
+  dws_dir: "./data/dws"
+  ads_dir: "./data/ads"
+  metadata_dir: "./data/metadata"      # ← 新增这一行
+  output_dir: "./output"
+  charts_dir: "./output/charts"
+
+# 数据质量规则
+data_quality:
+  min_text_length: 10
+  max_text_length: 100000
+  allowed_encodings:
+    - "utf-8"
+    - "gbk"
+    - "gb2312"
+    - "latin-1"
+
+# 文件名解析规则（备用，当前版本基于内容解析，此配置保留不删除）
+file_naming:
+  pattern: "YYYY-MM-DD_HHMM"
+  regex: '(\d{4}-\d{2}-\d{2})[_](\d{2})(\d{2})'
+
+# 分析参数（预留，后续使用）
+analysis:
+  default_lookback_days: 180
+  rolling_window: 7
